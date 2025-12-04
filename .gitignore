@@ -1,0 +1,15 @@
+secrets.json
+tpot_logs/
+CIC-IDS2017/
+CIC-IDS2018/
+tpot_final_dataset.csv
+tpot_evaluation_2017/
+tpot_evaluation_2018/
+models_per_day_2017/
+models_per_day_2018/
+models_combined/
+honeypot_models/
+fusion_outputs/
+baseline_results/
+cic_aligned/
+__pycache__/
