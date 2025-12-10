@@ -13,3 +13,4 @@ fusion_outputs/
 baseline_results/
 cic_aligned/
 __pycache__/
+honeypot_predictions/predictions.csv
