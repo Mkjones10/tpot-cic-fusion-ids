@@ -25,10 +25,24 @@ CONF_MATRIX_IMG = os.path.join(OUT_DIR, "confusion_matrix.png")
 DEVICE_DIST_IMG = os.path.join(OUT_DIR, "device_distribution.png")
 META_JSON       = os.path.join(OUT_DIR, "metadata.json")
 
-MODEL   = os.path.join(BASE, "honeypot_models", "RandomForest", "model.pkl")
-SCALER  = os.path.join(BASE, "honeypot_models", "scaler.pkl")
-ENCODER = os.path.join(BASE, "honeypot_models", "label_encoder.pkl")
-TRAIN_META = os.path.join(BASE, "honeypot_models", "metadata.json")
+# ============================================================
+# AUTO-DISCOVER MODEL DIRECTORY
+# ============================================================
+def find_model_dir(base_dir="honeypot_models"):
+    """Find the first cap directory that contains a RandomForest model."""
+    for cap in ["cap_10000", "cap_20000", "cap_50000"]:
+        cap_dir = os.path.join(BASE, base_dir, cap)
+        model_path = os.path.join(cap_dir, "RandomForest", "model.pkl")
+        if os.path.exists(model_path):
+            return cap_dir
+    raise SystemExit("[FATAL] No trained model directory found under honeypot_models.")
+
+MODEL_DIR = find_model_dir()
+
+MODEL   = os.path.join(MODEL_DIR, "RandomForest", "model.pkl")
+SCALER  = os.path.join(MODEL_DIR, "scaler.pkl")
+ENCODER = os.path.join(MODEL_DIR, "label_encoder.pkl")
+TRAIN_META = os.path.join(MODEL_DIR, "metadata.json")
 
 # ============================================================
 # LOAD MODEL + SCALER + LABEL ENCODER
@@ -39,7 +53,7 @@ hp_le = joblib.load(ENCODER)
 hp_meta = json.load(open(TRAIN_META))
 
 FEATURES = hp_meta.get("selected_features", list(hp_scaler.feature_names_in_))
-print(f"[INFO] Model loaded. Expecting {len(FEATURES)} features.")
+print(f"[INFO] Model loaded from {MODEL_DIR}. Expecting {len(FEATURES)} features.")
 
 # ============================================================
 # PREDICT FUNCTION

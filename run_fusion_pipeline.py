@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
-import os
-import json
-import glob
-import shutil
-import joblib
-import numpy as np
-import pandas as pd
+import os, json, glob, shutil, joblib
+import numpy as np, pandas as pd
 import seaborn as sns
 import matplotlib.pyplot as plt
-from datetime import datetime
+from collections import Counter
+from sklearn.metrics import (
+    classification_report, confusion_matrix,
+    accuracy_score, balanced_accuracy_score, f1_score
+)
 
-from sklearn.preprocessing import LabelEncoder
-from sklearn.tree import DecisionTreeClassifier, plot_tree
+sns.set(style="whitegrid", font_scale=1.0)
+plt.rcParams["figure.dpi"] = 120
 
 # ============================================================
 # CLEAN + ALIGN HELPERS
@@ -22,7 +21,7 @@ def clean_df(df):
     for col in df.columns:
         try:
             numeric_df[col] = pd.to_numeric(df[col])
-        except:
+        except Exception:
             pass
     return numeric_df.fillna(0).astype("float32")
 
@@ -39,7 +38,7 @@ def align_features(df, features):
     return aligned.astype("float32")
 
 # ============================================================
-# OUTPUT FOLDERS (clean + init)
+# OUTPUT FOLDERS
 # ============================================================
 def init_output_folders():
     base = "fusion_outputs"
@@ -48,15 +47,11 @@ def init_output_folders():
     folders = [base, f"{base}/plots", f"{base}/reports", f"{base}/metrics"]
     for f in folders:
         os.makedirs(f, exist_ok=True)
-    return {
-        "base": base,
-        "plots": f"{base}/plots",
-        "reports": f"{base}/reports",
-        "metrics": f"{base}/metrics"
-    }
+    return {"base": base, "plots": f"{base}/plots",
+            "reports": f"{base}/reports", "metrics": f"{base}/metrics"}
 
 # ============================================================
-# AUTO DISCOVER HONEYPOT CSV
+# MODEL LOADING HELPERS
 # ============================================================
 def auto_find_honeypot_csv():
     for f in os.listdir(os.getcwd()):
@@ -64,9 +59,6 @@ def auto_find_honeypot_csv():
             return os.path.abspath(f)
     raise SystemExit("ERROR: No honeypot dataset found.")
 
-# ============================================================
-# CIC + HONEYPOT MODEL LOADING
-# ============================================================
 def load_aligned_cic():
     base = os.path.join(os.getcwd(), "cic_aligned")
     paths = []
@@ -146,59 +138,83 @@ def load_cic_models():
 # FRAMEWORK MAPPINGS
 # ============================================================
 HARM = {
-    "adbhoney": "brute",
-    "cowrie": "brute",
-    "conpot": "device",
-    "dionaea": "malware",
-    "elasticpot": "ddos",
-    "p0f": "normal",
-    "suricata": "ddos",
-    "redishoneypot": "dos",
-    "tanner": "malware",
-    "heralding": "brute",
-    "mailoney": "webattack",
-    "miniprint": "device",
-    "ipphoney": "device"
+    "adbhoney":"credential_access","cowrie":"credential_access","ftp":"credential_access",
+    "ssh":"credential_access","rdp":"credential_access","telnet":"credential_access",
+    "mailoney":"initial_access","sqlmap":"initial_access","phpmyadmin":"initial_access",
+    "conpot":"reconnaissance","miniprint":"reconnaissance","ipphoney":"reconnaissance",
+    "nmap":"reconnaissance","portscan":"reconnaissance",
+    "dionaea":"execution","worm":"execution","trojan":"execution","powershell":"execution","cmd":"execution",
+    "elasticpot":"denial_of_service","suricata":"denial_of_service","synflood":"denial_of_service",
+    "udp":"denial_of_service","icmp":"denial_of_service","redishoneypot":"denial_of_service",
+    "ransomware":"impact",
+    "p0f":"baseline","normal":"baseline"
 }
 
-MITRE = {
-    "ddos": "Impact – T1498 (Network Denial of Service)",
-    "dos": "Impact – T1498 (Network Denial of Service)",
-    "brute": "Credential Access – T1110 (Brute Force)",
-    "webattack": "Initial Access – T1190 (Exploit Public-Facing Application)",
-    "malware": "Execution – T1059 (Command and Scripting Interpreter)",
-    "device": "Reconnaissance – T1595 (Active Scanning)",
-    "normal": "Baseline – Not mapped"
+MITRE_BRIEF = {
+    "credential_access":"Credential Access – T1110",
+    "initial_access":"Initial Access – T1190",
+    "reconnaissance":"Reconnaissance – T1595",
+    "execution":"Execution – T1059",
+    "denial_of_service":"Impact – T1498/T1499",
+    "impact":"Impact – T1486",
+    "baseline":"Baseline – Not mapped"
 }
 
-NIST_CSF = {
-    "ddos": "Detect, Respond",
-    "dos": "Detect, Respond",
-    "brute": "Detect, Protect, Respond",
-    "webattack": "Detect, Protect, Respond",
-    "malware": "Detect, Respond, Recover",
-    "device": "Identify, Detect",
-    "normal": "Identify"
+MITRE_DETAILED = {
+    "credential_access": [
+        "T1110: Brute Force","T1110.001: Password Guessing","T1110.002: Password Cracking",
+        "T1110.003: Password Spraying","T1110.004: Credential Stuffing"
+    ],
+    "initial_access": [
+        "T1190: Exploit Public-Facing Application","T1566: Phishing",
+        "T1566.001: Spearphishing Attachment","T1566.002: Spearphishing Link","T1566.003: Spearphishing via Service"
+    ],
+    "reconnaissance": [
+        "T1595: Active Scanning","T1595.001: Scanning IP Blocks",
+        "T1595.002: Vulnerability Scanning","T1595.003: Wordlist Scanning"
+    ],
+    "execution": [
+        "T1059: Command and Scripting Interpreter","T1059.001: PowerShell",
+        "T1059.003: Windows Command Shell","T1059.005: Visual Basic","T1059.006: Python"
+    ],
+    "denial_of_service": [
+        "T1499: Endpoint Denial of Service","T1499.001: OS Exhaustion Flood",
+        "T1499.002: Service Exhaustion Flood","T1499.003: Application Exhaustion Flood",
+        "T1499.004: Network Exhaustion Flood"
+    ],
+    "impact": [
+        "T1486: Data Encrypted for Impact","T1485: Data Destruction","T1490: Inhibit System Recovery"
+    ],
+    "baseline": ["Not mapped – environmental telemetry"]
+}
+
+
+# ============================================================
+# NIST CSF MAPPINGS
+# ============================================================
+NIST_CSF_BRIEF = {
+    "baseline": "Identify",
+    "reconnaissance": "Identify",
+    "credential_access": "Protect",
+    "initial_access": "Protect",
+    "execution": "Detect",
+    "denial_of_service": "Respond",
+    "impact": "Recover"
+}
+
+NIST_CSF_DETAILED = {
+    "baseline": ["ID.AM: Asset Management","ID.BE: Business Environment"],
+    "reconnaissance": ["ID.RA: Risk Assessment","ID.RM: Risk Management Strategy"],
+    "credential_access": ["PR.AC: Access Control","PR.DS: Data Security"],
+    "initial_access": ["PR.IP: Information Protection Processes","PR.AC: Access Control"],
+    "execution": ["DE.CM: Security Continuous Monitoring","DE.DP: Detection Processes"],
+    "denial_of_service": ["RS.MI: Mitigation","RS.CO: Communications"],
+    "impact": ["RC.RP: Recovery Planning","RC.IM: Improvements"]
 }
 
 SEV = {
-    "normal": "Low",
-    "device": "Low",
-    "brute": "Moderate",
-    "webattack": "Moderate",
-    "dos": "High",
-    "ddos": "High",
-    "malware": "High"
-}
-
-RISK_SCORE = {
-    "normal": 10,
-    "device": 15,
-    "brute": 55,
-    "webattack": 60,
-    "dos": 80,
-    "ddos": 90,
-    "malware": 95
+    "baseline":"Low","reconnaissance":"Low","credential_access":"Moderate",
+    "initial_access":"Moderate","execution":"High","denial_of_service":"High","impact":"Critical"
 }
 
 def risk_category(v):
@@ -208,173 +224,51 @@ def risk_category(v):
     if v <= 85: return "High"
     return "Critical"
 
-def harmonize(l):
-    l = str(l).lower()
-    for k, v in HARM.items():
-        if k in l:
-            return v
-    return "normal"
+def harmonize(label):
+    l = str(label).strip().lower()
+    return HARM.get(l, "baseline")
+
+def map_mitre(label, detailed=False):
+    return MITRE_DETAILED.get(label, ["Unmapped"]) if detailed else MITRE_BRIEF.get(label, "Unmapped")
+
+def map_nist(label, detailed=False):
+    return NIST_CSF_DETAILED.get(label, ["Unmapped"]) if detailed else NIST_CSF_BRIEF.get(label, "Identify")
 
 # ============================================================
-# PLOTTING HELPERS FOR ERROR ANALYSIS
+# FUSION PRIORITY (Balanced Voting)
 # ============================================================
-def plot_confusion_matrix(cm, classes, title, out_path):
-    plt.figure(figsize=(8, 6))
-    sns.heatmap(cm, annot=True, fmt="d", cmap="Blues",
-                xticklabels=classes, yticklabels=classes)
-    plt.title(title)
-    plt.xlabel("Predicted")
-    plt.ylabel("Actual")
-    plt.tight_layout()
-    plt.savefig(out_path)
-    plt.close()
-
-def plot_fp_fn_bar(fp, fn, classes, title, out_path):
-    idx = np.arange(len(classes))
-    width = 0.4
-    plt.figure(figsize=(12, 6))
-    plt.bar(idx - width/2, fp, width, label="False Positives", color="#d62728")
-    plt.bar(idx + width/2, fn, width, label="False Negatives", color="#1f77b4")
-    plt.xticks(idx, classes, rotation=45, ha="right")
-    plt.title(title)
-    plt.ylabel("Count")
-    plt.legend()
-    plt.tight_layout()
-    plt.savefig(out_path)
-    plt.close()
-
-def plot_pred_vs_true_counts(y_true, y_pred, title, out_path):
-    df = pd.DataFrame({"true": y_true, "pred": y_pred})
-    true_counts = df["true"].value_counts().rename("true_count")
-    pred_counts = df["pred"].value_counts().rename("pred_count")
-    merged = pd.concat([true_counts, pred_counts], axis=1).fillna(0).astype(int)
-    merged = merged.sort_values("true_count", ascending=False)
-    merged.plot(kind="bar", figsize=(12, 6), color=["#2ca02c", "#9467bd"])
-    plt.title(title)
-    plt.ylabel("Count")
-    plt.tight_layout()
-    plt.savefig(out_path)
-    plt.close()
+def fusion_priority(hp, cic):
+    if hp == cic:
+        return hp
+    if hp == "baseline" and cic != "baseline":
+        return cic
+    if cic == "baseline" and hp != "baseline":
+        return hp
+    return sorted([hp, cic])[0]
 
 # ============================================================
-# PREDICT HELPERS
+# DYNAMIC RISK SCORING
 # ============================================================
-def predict_honeypot_ensemble(df, ensemble_pack):
-    features = ensemble_pack["features"]
-    scaler = ensemble_pack["scaler"]
-    encoder = ensemble_pack["encoder"]
-    models = ensemble_pack["models"]
-
-    aligned = align_features(clean_df(df), features)
-    if len(aligned) == 0:
-        return np.array([])
-
-    Xs = scaler.transform(aligned)
-    preds = []
-    for name, model in models.items():
-        raw = model.predict(Xs)
-        preds.append(raw if raw.ndim == 1 else np.argmax(raw, axis=1))
-
-    stacked = np.vstack(preds)
-    voted = np.apply_along_axis(lambda row: np.bincount(row).argmax(), 0, stacked)
-    labels = encoder.inverse_transform(voted)
-    return labels
-
-def predict_cic_per_day(paths, cic_models):
-    final_preds = []
-    for path in paths:
-        df = pd.read_csv(path, low_memory=False)
-        df = df.replace([np.inf, -np.inf], 0)
-        if len(df) == 0:
-            print(f"[SKIP] Empty {path}")
-            continue
-        day = os.path.basename(path).replace(".csv", "")
-        day_models = {k: v for k, v in cic_models.items() if k.startswith(day)}
-        if not day_models:
-            print(f"[SKIP] No models for {day}")
-            continue
-        preds = []
-        for key, pack in day_models.items():
-            aligned = align_features(df, pack["features"])
-            if len(aligned) == 0:
-                continue
-            try:
-                scaled = pack["scaler"].transform(aligned)
-                raw_pred = pack["model"].predict(scaled)
-                if raw_pred.ndim > 1:
-                    raw_pred = np.argmax(raw_pred, axis=1)
-                pred_labels = pack["encoder"].inverse_transform(raw_pred)
-                preds.append(pred_labels)
-            except Exception as e:
-                print(f"[ERROR] CIC prediction failed for {key}: {e}")
-        if len(preds) == 0:
-            print(f"[SKIP] No valid predictions for {day}")
-            continue
-        try:
-            stacked = np.vstack(preds)
-            voted = np.apply_along_axis(lambda row: np.bincount(row).argmax(), 0, stacked)
-        except Exception:
-            voted = preds[0]
-        final_preds.extend(voted)
-        print(f"[OK] Processed {day}: {len(voted)} samples")
-    return np.array(final_preds)
+def dynamic_risk_score(row, counts_total, counts_by_label):
+    sev_map = {"Low":20,"Moderate":50,"High":80,"Critical":95}
+    base = sev_map.get(SEV.get(row["fusion_label"], "Low"), 20)
+    prevalence = counts_by_label.get(row["fusion_label"],0)/max(1,counts_total)
+    prevalence_boost = int(prevalence*20)
+    jitter = np.random.randint(-3,4)
+    return max(0, min(100, base + prevalence_boost + jitter))
 
 # ============================================================
 # EVALUATION HELPERS
 # ============================================================
-from sklearn.metrics import (
-    accuracy_score,
-    balanced_accuracy_score,
-    f1_score,
-    classification_report,
-    confusion_matrix
-)
+ALL_LABELS = ["baseline","credential_access","denial_of_service","execution","initial_access","reconnaissance"]
 
-def write_eval_outputs(base_dirs, eval_group, eval_key, cm, y_true, y_pred, metrics_dict):
-    plots_dir = os.path.join(base_dirs["plots"], eval_group, eval_key)
-    reports_dir = os.path.join(base_dirs["reports"], eval_group, eval_key)
-    os.makedirs(plots_dir, exist_ok=True)
-    os.makedirs(reports_dir, exist_ok=True)
-
-    classes = list(pd.Index(np.unique(y_true)).astype(str))
-
-    plot_confusion_matrix(
-        cm, classes,
-        title=f"{eval_group}/{eval_key} Confusion Matrix",
-        out_path=os.path.join(plots_dir, "confusion_matrix.png")
-    )
-
-    fp = cm.sum(axis=0) - np.diag(cm)
-    fn = cm.sum(axis=1) - np.diag(cm)
-    plot_fp_fn_bar(
-        fp, fn, classes,
-        title=f"{eval_group}/{eval_key} False Positives vs False Negatives",
-        out_path=os.path.join(plots_dir, "fp_fn_bar.png")
-    )
-
-    plot_pred_vs_true_counts(
-        y_true, y_pred,
-        title=f"{eval_group}/{eval_key} Predicted vs True Counts",
-        out_path=os.path.join(plots_dir, "pred_vs_true_counts.png")
-    )
-
-    summary = dict(metrics_dict)
-    summary.update({
-        "classes": classes,
-        "false_positives": fp.tolist(),
-        "false_negatives": fn.tolist(),
-        "true_positives": np.diag(cm).tolist(),
-        "true_negatives": (cm.sum() - (fp + fn + np.diag(cm))).tolist()
-    })
-    with open(os.path.join(reports_dir, "summary.json"), "w") as f:
-        json.dump(summary, f, indent=4)
-
-def evaluate_block(base_dirs, eval_group, eval_key, name, y_true, y_pred):
+def evaluate_block(y_true, y_pred, name):
+    labels = ALL_LABELS
     acc = accuracy_score(y_true, y_pred)
     bal_acc = balanced_accuracy_score(y_true, y_pred)
     macro_f1 = f1_score(y_true, y_pred, average="macro", zero_division=0)
-    report_text = classification_report(y_true, y_pred, zero_division=0)
-    cm = confusion_matrix(y_true, y_pred)
+    report = classification_report(y_true, y_pred, labels=labels, target_names=labels, zero_division=0)
+    cm = confusion_matrix(y_true, y_pred, labels=labels)
 
     print("\n", "="*40)
     print(f" MODEL EVALUATION — {name} ")
@@ -383,258 +277,203 @@ def evaluate_block(base_dirs, eval_group, eval_key, name, y_true, y_pred):
     print("Balanced Accuracy      :", bal_acc)
     print("Macro-F1 Score         :", macro_f1)
     print("\n--- Classification Report ---")
-    print(report_text)
+    print(report)
     print("--- Confusion Matrix ---")
     print(cm)
 
-    metrics_dict = {
+    return {
         "accuracy": float(acc),
         "balanced_accuracy": float(bal_acc),
         "macro_f1": float(macro_f1),
-        "report_text": report_text,
+        "report_text": report,
         "confusion_matrix": cm.tolist()
     }
-
-    write_eval_outputs(base_dirs, eval_group, eval_key, cm, y_true, y_pred, metrics_dict)
-    return metrics_dict
-
-# ============================================================
-# DYNAMIC RISK SCORING
-# ============================================================
-def dynamic_risk_score(row, counts_total, counts_by_label):
-    base = RISK_SCORE.get(row["fusion_label"], 10)
-    # Prevalence scaling: labels with more presence in this batch get slightly higher risk
-    prevalence = counts_by_label.get(row["fusion_label"], 0) / max(1, counts_total)
-    prevalence_boost = int(prevalence * 20)  # up to +20 based on share
-    # Small jitter for realism (±3)
-    jitter = np.random.randint(-3, 4)
-    score = base + prevalence_boost + jitter
-    return max(0, min(100, score))
 
 # ============================================================
 # MAIN PIPELINE
 # ============================================================
 def main():
     folders = init_output_folders()
-    hp_csv = auto_find_honeypot_csv()
-    cic_paths = load_aligned_cic()
-    hp_df = pd.read_csv(hp_csv, low_memory=False)
 
-    # Load honeypot ensembles for 10k, 20k, 50k caps
     hp_ensembles = load_honeypot_ensembles()
     cic_models = load_cic_models()
+    cic_paths = load_aligned_cic()
+    hp_csv = auto_find_honeypot_csv()
+    hp_df = pd.read_csv(hp_csv, low_memory=False)
 
-    print("\n[Processing CIC Models]...")
-    cic_pred_raw = predict_cic_per_day(cic_paths, cic_models)
+    # CIC predictions harmonized
+    cic_pred_cats = []
+    for path in cic_paths:
+        df = pd.read_csv(path, low_memory=False)
+        df = clean_df(df)
+        preds_per_model = []
+        for key, pack in cic_models.items():
+            aligned = align_features(df, pack["features"])
+            if len(aligned) == 0:
+                continue
+            scaled = pack["scaler"].transform(aligned)
+            raw_pred = pack["model"].predict(scaled)
+            if raw_pred.ndim > 1:
+                raw_pred = np.argmax(raw_pred, axis=1)
+            decoded = pack["encoder"].inverse_transform(raw_pred)
+            harmonized_cats = np.array([harmonize(x) for x in decoded], dtype=object)
+            preds_per_model.append(harmonized_cats)
+        if preds_per_model:
+            stacked = np.vstack(preds_per_model)
+            voted = []
+            for i in range(stacked.shape[1]):
+                counts = Counter(stacked[:, i].tolist())
+                top = counts.most_common()
+                tied = sorted([cat for cat, c in top if c == top[0][1]])
+                voted.append(tied[0])
+            cic_pred_cats.extend(voted)
 
-    global_eval = {}
+    # Fusion runs per cap
     fusion_runs = {}
-
     for cap_key, hp_pack in hp_ensembles.items():
-        print(f"\n[Processing Honeypot Ensemble — {cap_key}]...")
-        hp_pred_raw = predict_honeypot_ensemble(hp_df, hp_pack)
+        aligned = align_features(clean_df(hp_df), hp_pack["features"])
+        Xs = hp_pack["scaler"].transform(aligned)
+        hp_preds = []
+        for name, model in hp_pack["models"].items():
+            raw = model.predict(Xs)
+            if raw.ndim > 1:
+                raw = np.argmax(raw, axis=1)
+            hp_preds.append(raw)
+        stacked = np.vstack(hp_preds)
+        voted = np.apply_along_axis(lambda row: np.bincount(row).argmax(), 0, stacked)
+        hp_pred_raw = hp_pack["encoder"].inverse_transform(voted)
 
-        L = min(len(hp_pred_raw), len(cic_pred_raw))
+        L = min(len(hp_pred_raw), len(cic_pred_cats))
         fusion_df = pd.DataFrame({
             "honeypot_prediction": [harmonize(x) for x in hp_pred_raw[:L]],
-            "cic_prediction": [harmonize(x) for x in cic_pred_raw[:L]]
+            "cic_prediction": cic_pred_cats[:L]
         })
-
-        def fusion_priority(hp, cic):
-            if hp != "normal":
-                return hp
-            if cic != "normal":
-                return cic
-            return "normal"
-
         fusion_df["fusion_label"] = [
             fusion_priority(hp, cic) for hp, cic in zip(fusion_df["honeypot_prediction"], fusion_df["cic_prediction"])
         ]
 
-        # Dual frameworks
-        fusion_df["mitre_attack"] = fusion_df["fusion_label"].apply(lambda x: MITRE.get(x, "Unmapped"))
-        fusion_df["nist_csf"] = fusion_df["fusion_label"].apply(lambda x: NIST_CSF.get(x, "Identify"))
-        fusion_df["nist_severity"] = fusion_df["fusion_label"].apply(lambda x: SEV.get(x, "Low"))
+        # Add mappings
+        fusion_df["mitre_brief"] = fusion_df["fusion_label"].apply(lambda x: map_mitre(x, detailed=False))
+        fusion_df["mitre_detailed"] = fusion_df["fusion_label"].apply(lambda x: map_mitre(x, detailed=True))
+        fusion_df["nist_brief"] = fusion_df["fusion_label"].apply(lambda x: map_nist(x, detailed=False))
+        fusion_df["nist_detailed"] = fusion_df["fusion_label"].apply(lambda x: map_nist(x, detailed=True))
+        fusion_df["severity"] = fusion_df["fusion_label"].apply(lambda x: SEV.get(x, "Low"))
 
-        # Dynamic risk scoring per sample
+        # Dynamic risk scoring
         counts_by_label = fusion_df["fusion_label"].value_counts().to_dict()
-        counts_total = int(fusion_df.shape[0])
-        fusion_df["risk_score"] = fusion_df.apply(lambda r: dynamic_risk_score(r, counts_total, counts_by_label), axis=1)
+        total = len(fusion_df)
+        fusion_df["risk_score"] = fusion_df.apply(
+            lambda r: dynamic_risk_score(r, total, counts_by_label), axis=1
+        )
         fusion_df["risk_category"] = fusion_df["risk_score"].apply(risk_category)
 
-        fusion_df["_time"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        # Save outputs
+        out_csv = os.path.join(folders["metrics"], f"{cap_key}_fusion_output.csv")
+        fusion_df.to_csv(out_csv, index=False)
 
-        # Save per-cap outputs
-        cap_metrics_dir = os.path.join(folders["metrics"], cap_key)
-        cap_plots_dir = os.path.join(folders["plots"], cap_key)
-        cap_reports_dir = os.path.join(folders["reports"], cap_key)
-        os.makedirs(cap_metrics_dir, exist_ok=True)
-        os.makedirs(cap_plots_dir, exist_ok=True)
-        os.makedirs(cap_reports_dir, exist_ok=True)
-
-        fusion_out_path = os.path.join(cap_metrics_dir, "fusion_output.csv")
-        fusion_df.to_csv(fusion_out_path, index=False)
-
-        # Global plots per cap
-        plt.figure(figsize=(12, 5))
-        sns.countplot(x="risk_category", hue="risk_category", data=fusion_df, palette="magma", legend=False)
-        plt.title(f"{cap_key} Risk Category Distribution (Dynamic)")
-        plt.savefig(os.path.join(cap_plots_dir, "risk_categories_dynamic.png"))
-        plt.close()
-
-        plt.figure(figsize=(12, 6))
-        sns.countplot(
-            x="fusion_label", hue="fusion_label",
-            data=fusion_df,
-            order=fusion_df["fusion_label"].value_counts().index,
-            palette="coolwarm", legend=False
-        )
-        plt.title(f"{cap_key} Fusion Label Distribution")
-        plt.xticks(rotation=45, ha="right")
-        plt.tight_layout()
-        plt.savefig(os.path.join(cap_plots_dir, "fusion_labels.png"))
-        plt.close()
-
-        # Decision tree per cap
-        le = LabelEncoder()
-        y = le.fit_transform(fusion_df["risk_category"])
-        X = pd.DataFrame({
-            "hp": LabelEncoder().fit_transform(fusion_df["honeypot_prediction"]),
-            "cic": LabelEncoder().fit_transform(fusion_df["cic_prediction"])
-        })
-        tree = DecisionTreeClassifier(max_depth=5)
-        tree.fit(X, y)
-        plt.figure(figsize=(20, 10))
-        plot_tree(tree, filled=True, feature_names=X.columns, class_names=list(le.classes_), fontsize=8)
-        plt.savefig(os.path.join(cap_plots_dir, "decision_tree_risk.png"))
-        plt.close()
-
-        print("\n==============================")
-        print(f"Fusion pipeline complete for {cap_key}!")
-        print("==============================")
-        print(f"Samples: {len(fusion_df)}")
-        print(f"Outputs: {cap_metrics_dir}/")
-
-        # Per-cap evaluations
-        eval_group = cap_key
+        # Evaluate
         eval_results = {}
-
-        eval_results["CIC_vs_Honeypot"] = evaluate_block(
-            folders, eval_group, "CIC_vs_Honeypot",
-            name=f"{cap_key}: CIC vs Honeypot",
-            y_true=fusion_df["honeypot_prediction"].values,
-            y_pred=fusion_df["cic_prediction"].values
-        )
         eval_results["Fusion_vs_Honeypot"] = evaluate_block(
-            folders, eval_group, "Fusion_vs_Honeypot",
-            name=f"{cap_key}: Fusion vs Honeypot",
-            y_true=fusion_df["honeypot_prediction"].values,
-            y_pred=fusion_df["fusion_label"].values
+            fusion_df["honeypot_prediction"], fusion_df["fusion_label"], f"{cap_key}: Fusion vs Honeypot"
         )
         eval_results["Fusion_vs_CIC"] = evaluate_block(
-            folders, eval_group, "Fusion_vs_CIC",
-            name=f"{cap_key}: Fusion vs CIC",
-            y_true=fusion_df["cic_prediction"].values,
-            y_pred=fusion_df["fusion_label"].values
-        )
-        eval_results["Fusion_vs_Baseline"] = evaluate_block(
-            folders, eval_group, "Fusion_vs_Baseline",
-            name=f"{cap_key}: Fusion vs Baseline (Honeypot)",
-            y_true=fusion_df["honeypot_prediction"].values,
-            y_pred=fusion_df["fusion_label"].values
+            fusion_df["cic_prediction"], fusion_df["fusion_label"], f"{cap_key}: Fusion vs CIC"
         )
 
-        meta_path = os.path.join(cap_metrics_dir, "evaluation_metadata.json")
-        with open(meta_path, "w") as f:
+        with open(os.path.join(folders["reports"], f"{cap_key}_evaluation.json"), "w") as f:
             json.dump(eval_results, f, indent=4)
-        print(f"[OK] Saved {cap_key} evaluation metadata to {meta_path}")
-
-        # Per-attack summaries and charts (per cap)
-        attack_types = sorted(fusion_df["fusion_label"].unique())
-        for attack in attack_types:
-            subfolder = os.path.join(cap_reports_dir, attack)
-            os.makedirs(subfolder, exist_ok=True)
-            subset = fusion_df[fusion_df["fusion_label"] == attack]
-            summary = subset["risk_category"].value_counts().to_dict()
-            for cat in ["Informational", "Low", "Medium", "High", "Critical"]:
-                summary.setdefault(cat, 0)
-            summary["total"] = int(len(subset))
-            with open(os.path.join(subfolder, "risk_summary.json"), "w") as f:
-                json.dump(summary, f, indent=4)
-
-            plt.figure(figsize=(8, 4))
-            sns.countplot(
-                x="risk_category", hue="risk_category",
-                data=subset, palette="viridis", legend=False,
-                order=["Informational", "Low", "Medium", "High", "Critical"]
-            )
-            plt.title(f"{cap_key} {attack.capitalize()} Risk Category Distribution (Dynamic)")
-            plt.xlabel("Risk Category")
-            plt.ylabel("Count")
-            plt.tight_layout()
-            plt.savefig(os.path.join(subfolder, "risk_distribution_dynamic.png"))
-            plt.close()
-
-        print(f"[OK] Saved per-attack summaries for {cap_key} to {cap_reports_dir}/")
-
-        # Splunk ingestion metadata per cap
-        splunk_metadata = []
-        for label in sorted(fusion_df["fusion_label"].unique()):
-            subset = fusion_df[fusion_df["fusion_label"] == label]
-            mitre = subset["mitre_attack"].iloc[0] if len(subset) > 0 else "Unmapped"
-            nist_csf = subset["nist_csf"].iloc[0] if len(subset) > 0 else "Identify"
-            risk_counts = subset["risk_category"].value_counts().to_dict()
-            splunk_metadata.append({
-                "fusion_label": label,
-                "total_samples": int(len(subset)),
-                "risk_distribution": risk_counts,
-                "mitre_attack": mitre,
-                "nist_csf_functions": nist_csf,
-                "suggested_sourcetype": "json",
-                "suggested_index": "soc_fusion"
-            })
-        with open(os.path.join(cap_reports_dir, "splunk_ingestion_metadata.json"), "w") as f:
-            json.dump(splunk_metadata, f, indent=4)
-        print(f"[OK] Saved Splunk ingestion metadata for {cap_key}.")
 
         fusion_runs[cap_key] = fusion_df
-        global_eval[cap_key] = {
-            "CIC_vs_Honeypot": eval_results["CIC_vs_Honeypot"],
-            "Fusion_vs_Honeypot": eval_results["Fusion_vs_Honeypot"],
-            "Fusion_vs_CIC": eval_results["Fusion_vs_CIC"],
-            "Fusion_vs_Baseline": eval_results["Fusion_vs_Baseline"]
+
+    # ============================================================
+    # GLOBAL FUSION SUMMARY + PLOTS
+    # ============================================================
+    if len(fusion_runs) > 0:
+        all_fusion = pd.concat(fusion_runs.values(), ignore_index=True)
+
+        # Save consolidated CSV
+        all_fusion_csv = os.path.join(folders["metrics"], "global_fusion_output.csv")
+        all_fusion.to_csv(all_fusion_csv, index=False)
+
+        # Label distribution plot
+        plt.figure(figsize=(9,5))
+        order = all_fusion["fusion_label"].value_counts().index.tolist()
+        sns.countplot(x="fusion_label", data=all_fusion, order=order, palette="tab10")
+        plt.title("Global Fusion Label Distribution")
+        plt.xlabel("Label")
+        plt.ylabel("Count")
+        plt.xticks(rotation=25, ha="right")
+        plt.tight_layout()
+        plt.savefig(os.path.join(folders["plots"], "global_fusion_distribution.png"))
+        plt.close()
+
+        # Risk category plot
+        plt.figure(figsize=(9,5))
+        risk_order = ["Informational","Low","Medium","High","Critical"]
+        sns.countplot(x="risk_category", data=all_fusion, order=risk_order, palette="Set2")
+        plt.title("Global Risk Category Distribution")
+        plt.xlabel("Risk Category")
+        plt.ylabel("Count")
+        plt.tight_layout()
+        plt.savefig(os.path.join(folders["plots"], "global_risk_distribution.png"))
+        plt.close()
+
+        # Severity plot
+        plt.figure(figsize=(9,5))
+        sev_order = ["Low","Moderate","High","Critical"]
+        sns.countplot(x="severity", data=all_fusion, order=sev_order, palette="Set1")
+        plt.title("Global Severity Distribution")
+        plt.xlabel("Severity")
+        plt.ylabel("Count")
+        plt.tight_layout()
+        plt.savefig(os.path.join(folders["plots"], "global_severity_distribution.png"))
+        plt.close()
+
+        # Executive summary JSON
+        label_counts = all_fusion["fusion_label"].value_counts()
+        label_prevalence = (label_counts / len(all_fusion)).round(4).to_dict()
+        risk_counts = all_fusion["risk_category"].value_counts().to_dict()
+        sev_counts = all_fusion["severity"].value_counts().to_dict()
+        risk_stats = {
+            "min": float(all_fusion["risk_score"].min()),
+            "max": float(all_fusion["risk_score"].max()),
+            "mean": float(all_fusion["risk_score"].mean()),
+            "median": float(all_fusion["risk_score"].median())
         }
 
-    # ====== GLOBAL COMPARISON ACROSS CAPS ======
-    global_summary = {"per_cap": {}}
-    for cap_key, df in fusion_runs.items():
-        cap_entry = {}
-        cap_entry["fusion_distribution"] = df["fusion_label"].value_counts().to_dict()
-        cap_entry["total_samples"] = int(len(df))
-        cap_entry["agreement_rate_hp_cic"] = float((df["honeypot_prediction"] == df["cic_prediction"]).mean())
-        cap_entry["risk_distribution_global"] = df["risk_category"].value_counts().to_dict()
-        global_summary["per_cap"][cap_key] = cap_entry
+        per_label_mappings = {}
+        for lbl in label_counts.index.tolist():
+            per_label_mappings[lbl] = {
+                "mitre_brief": map_mitre(lbl, detailed=False),
+                "mitre_detailed": map_mitre(lbl, detailed=True),
+                "nist_brief": map_nist(lbl, detailed=False),
+                "nist_detailed": map_nist(lbl, detailed=True),
+            }
 
-    global_summary["evaluations"] = global_eval
+        # Top risky samples snapshot (indices only for reference)
+        top_risky = (
+            all_fusion.sort_values("risk_score", ascending=False)
+                      .head(20)[["fusion_label","severity","risk_score","risk_category"]]
+        )
+        top_risky_records = top_risky.to_dict(orient="records")
 
-    with open(os.path.join(folders["reports"], "global_comparison_summary.json"), "w") as f:
-        json.dump(global_summary, f, indent=4)
-    print("[OK] Saved global comparison summary across caps.")
+        global_summary = {
+            "total_samples": int(len(all_fusion)),
+            "fusion_label_counts": label_counts.to_dict(),
+            "fusion_label_prevalence": label_prevalence,
+            "risk_category_counts": risk_counts,
+            "severity_counts": sev_counts,
+            "risk_score_stats": risk_stats,
+            "per_label_mappings": per_label_mappings,
+            "top_20_high_risk": top_risky_records
+        }
 
-    # Executive plot comparing cap distributions
-    plt.figure(figsize=(12, 6))
-    dist_df = []
-    for cap_key, df in fusion_runs.items():
-        counts = df["fusion_label"].value_counts()
-        for label, cnt in counts.items():
-            dist_df.append({"cap": cap_key, "label": label, "count": cnt})
-    dist_df = pd.DataFrame(dist_df)
-    if not dist_df.empty:
-        sns.barplot(x="cap", y="count", hue="label", data=dist_df, palette="tab10")
-        plt.title("Fusion label distribution per cap")
-        plt.tight_layout()
-        plt.savefig(os.path.join(folders["plots"], "fusion_label_distribution_per_cap.png"))
-        plt.close()
+        with open(os.path.join(folders["reports"], "global_fusion_summary.json"), "w") as f:
+            json.dump(global_summary, f, indent=4)
+
+        print("[OK] Global fusion outputs written: plots, CSV, and executive summary.")
+    else:
+        print("[WARN] No fusion runs collected; skipping global summary.")
 
     print("\nAll outputs written under fusion_outputs/")
 
